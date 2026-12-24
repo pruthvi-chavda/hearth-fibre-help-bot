@@ -1,17 +1,17 @@
 # Hearth Fibre Help Centre Answer Bot
 
-A grounded RAG answer bot for Hearth Fibre's broadband help centre. It answers 60 customer questions strictly from the 40 provided Markdown articles (`A01`-`A40`), cites exact source articles in `answers.csv`, resolves outdated duplicate policies using `Last updated` dates, resists prompt injection and unauthorised promises, and abstains cleanly when information is not covered.
+A grounded customer-support answer bot for Hearth Fibre (an Indian home broadband provider). It answers 60 customer questions strictly from the 40 provided Markdown articles (`A01`–`A40`), cites the exact source articles in `answers.csv`, resolves outdated duplicate policies using `Last updated` dates, refuses prompt injections and unauthorised promises, and abstains when a question is uncovered or requires live account/outage data.
 
-## Design Note: Running at 30,000 Customer Chats/Day & Catching Wrong Answers
+## Design Note: Running at 30,000 Chats/Day & Catching Wrong Answers
 
-* **Right-sized serving & caching for 30,000 chats/day:** 30,000 chats/day averages ~0.35 QPS (~1.7-2 QPS during 5x daily peaks, with sharp spikes during local broadband outages). Putting a Redis semantic/FAQ cache in front of the LLM absorbs repetitive outage, billing, and router queries, while stateless async FastAPI workers with multi-tier LLM failover (primary model -> fast fallback model on `429`/timeout) keep P95 latency under 2 seconds without over-provisioning.
-* **Versioned knowledge base instead of live stale duplicates:** Ingest help articles through a versioned store keyed by canonical topic slug with explicit `status` (`active` vs `archived`) and `effective_from` dates. Indexing only `active` articles prevents outdated policies from ever entering retrieval, rather than relying purely on prompt-time date resolution.
-* **Hybrid retrieval + strict grounding guardrails at scale:** As the help centre grows beyond 40 short articles to hundreds or thousands of documents, pair BM25 with dense embeddings and a Cross-Encoder reranker. Keep XML fencing around untrusted user input, enforce structured Pydantic JSON output, and run a deterministic post-LLM citation validator so fabricated or non-retrieved IDs are stripped automatically.
-* **Separating static help docs from live account/outage state:** Add an upfront intent and safety router so static policy queries go to RAG, while live status or account actions (checking a current area outage, issuing refunds, waiving late fees, or verifying customer identity) route to authenticated read-only APIs or human support queues—eliminating guessed live status and unauthorised promises.
-* **Catching wrong answers before shipping (Offline Evals):** Maintain a versioned golden evaluation set of 150–200 hard real tickets (multi-article pricing math, superseded policies, out-of-scope questions, and adversarial promise-pushing). Run automated CI checks on Faithfulness, Citation Precision/Recall, and Refusal Accuracy before every prompt, model, or article change.
-* **Catching wrong answers in production (Online Monitoring):** Log every query, retrieved article IDs, final answer, and latency; run asynchronous LLM-as-a-Judge faithfulness audits on a daily sample plus 100% of high-risk topics (refunds, cancellations, billing). Track implicit failure signals—thumbs-down ratings, immediate escalation to a human agent, and repeat chats within 24 hours—and feed every confirmed error back into the golden eval set and help-centre backlog.
+* **Handle normal load simply, cache for outage spikes:** 30,000 chats/day averages ~21 chats/minute (~0.35 requests/second), which a lightweight async API server (such as FastAPI) handles easily. The real traffic spike happens during local broadband outages when hundreds of customers ask the same question at once—putting a fast in-memory cache (like Redis) in front of the LLM for common repeat queries (bill due dates, LOS light, active outage alerts) cuts cost and latency, while keeping a fallback LLM model handles API rate limits (`429`) or timeouts.
+* **Filter outdated articles at ingestion, not inside the prompt:** Today's 40 articles contained outdated duplicates alongside newer policies (`A02` vs `A01`, `A29` vs `A28`, `A09` vs `A08`). In production, every article should carry a canonical topic ID and an explicit `active` / `archived` status so archived policies are never indexed or shown to the LLM.
+* **Upgrade retrieval as the help centre grows:** Keyword-based search (BM25 + TF-IDF) works cleanly for 40 short articles, but at hundreds or thousands of articles it can miss synonyms (for example, "elderly discount" vs "senior citizen discount"). At scale, combine keyword search with meaning-based vector search and a tighter second-pass ranking step while keeping deterministic Python citation validation (`validate_answer`) so fake IDs cannot slip through.
+* **Separate static help articles from live status and account actions:** A static help-centre bot cannot check whether a customer's street has an outage right now (`Q37`) and should never promise refunds or fee waivers (`Q24`, `Q33`). Add a lightweight routing step up front: static policy questions go to RAG, live outage checks call a read-only status API, and refund/account-change demands escalate directly to human support.
+* **Catch wrong answers before shipping (Pre-release testing):** Maintain a fixed test set of 150–200 tough real tickets (multi-article pricing math, superseded policies, out-of-scope questions, and pushy customers) with human-verified expected answers. Run this test suite before every prompt, model, or article update to check factual grounding, exact citations, and proper abstention.
+* **Catch wrong answers in production (Live monitoring):** Log every query, retrieved article IDs, final answer, and latency. Run an automated daily audit on a sample of saved chats—plus 100% of money-sensitive chats (billing, refunds, cancellations)—to flag any claim not backed by the cited articles. Track implicit failure clues (thumbs-down ratings, immediate escalation to a human agent, or repeat chats within 24 hours) and feed every confirmed mistake back into the fixed test set.
 
-## Architecture & Pipeline
+## How It Works
 
 ```text
 articles/*.md  -> src/loader.py     (Pydantic Article validation + Last updated date parsing)
@@ -23,18 +23,7 @@ questions.csv  -> src/retriever.py  (Hybrid BM25 + TF-IDF with RRF + recency tie
                   src/bot.py        (XML-fenced prompt + Groq JSON output + failover retries)
                         |
                         v
-                  validate_answer() (Deterministic citation whitelist & abstention enforcement)
+                  validate_answer() (Deterministic Python citation whitelist & abstention check)
                         |
                         v
                   answers.csv       (id,answer,article_ids) + CLI answered/unanswered summary
-
-## 60-Question Run Summary
-
-| Metric | Count |
-|---|---|
-| Total questions processed | 60 |
-| Answered from articles | 48 |
-| Could not answer (abstained / out of scope / live status) | 12 |
-| Output file | `answers.csv` |
-
-* **Unanswered IDs:** `Q01, Q02, Q03, Q04, Q13, Q14, Q15, Q16, Q28, Q37, Q46, Q55`
