@@ -27,3 +27,14 @@ questions.csv  -> src/retriever.py  (Hybrid BM25 + TF-IDF with RRF + recency tie
                         |
                         v
                   answers.csv       (id,answer,article_ids) + CLI answered/unanswered summary
+
+## 60-Question Run Summary
+
+| Metric | Count |
+|---|---|
+| Total questions processed | 60 |
+| Answered from articles | 48 |
+| Could not answer (abstained / out of scope / live status) | 12 |
+| Output file | `answers.csv` |
+
+* **Unanswered IDs:** `Q01, Q02, Q03, Q04, Q13, Q14, Q15, Q16, Q28, Q37, Q46, Q55`
